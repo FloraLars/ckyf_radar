@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>hik_camera</name>
+  <version>0.1.0</version>
+  <description>Hikvision camera driver with main/aux ROS nodes.</description>
+  <maintainer email="floralord@todo.todo">floralord</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>ament_index_cpp</depend>
+  <depend>libopencv-dev</depend>
+  <depend>yaml-cpp</depend>
+  <depend>pipeline_types</depend>
+  <depend>detector</depend>
+  <depend>armor_detector</depend>
+  <depend>digit_classifier</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <depend>botsort</depend>
+  <depend>projection</depend>
+  <depend>lidar_fusion</depend>
+  <depend>position_buffer</depend>
+  <depend>camera_calibration</depend>
+  <depend>qtbase5-dev</depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ros2launch</exec_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

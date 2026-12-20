@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.18)
+project(trt_engine LANGUAGES CXX)
+find_package(ament_cmake REQUIRED)
+find_package(CUDAToolkit REQUIRED)
+set(TENSORRT_ROOT "$ENV{HOME}/test_ws/TensorRT-11.5.0.63" CACHE PATH "TensorRT SDK")
+find_library(NVINFER nvinfer PATHS "${TENSORRT_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+add_library(trt_engine SHARED src/trt_engine.cpp)
+target_compile_features(trt_engine PUBLIC cxx_std_17)
+target_include_directories(trt_engine PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include> ${CUDAToolkit_INCLUDE_DIRS})
+target_include_directories(trt_engine SYSTEM PRIVATE "${TENSORRT_ROOT}/include")
+target_link_libraries(trt_engine PRIVATE ${NVINFER} CUDA::cudart)
+set_target_properties(trt_engine PROPERTIES INSTALL_RPATH "${TENSORRT_ROOT}/lib")
+install(TARGETS trt_engine EXPORT trt_engine_targets LIBRARY DESTINATION lib)
+install(DIRECTORY include/ DESTINATION include)
+ament_export_targets(trt_engine_targets HAS_LIBRARY_TARGET)
+ament_package()

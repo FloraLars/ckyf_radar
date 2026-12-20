@@ -1,0 +1,23 @@
+cmake_minimum_required(VERSION 3.16)
+project(projection)
+find_package(ament_cmake REQUIRED)
+find_package(OpenCV REQUIRED COMPONENTS core calib3d)
+find_package(VTK REQUIRED COMPONENTS IOPLY CommonDataModel)
+add_library(projection SHARED src/projector.cpp)
+target_compile_features(projection PUBLIC cxx_std_17)
+target_include_directories(projection PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include> ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(projection PUBLIC ${OpenCV_LIBS} PRIVATE VTK::IOPLY VTK::CommonDataModel)
+install(TARGETS projection EXPORT projection_targets LIBRARY DESTINATION lib)
+install(DIRECTORY include/ DESTINATION include)
+install(FILES field/RMUC2026.ply DESTINATION share/projection/field)
+ament_export_targets(projection_targets HAS_LIBRARY_TARGET)
+ament_export_dependencies(OpenCV)
+if(BUILD_TESTING)
+  add_executable(test_projection test/test_projection.cpp)
+  target_link_libraries(test_projection PRIVATE projection)
+  add_test(NAME ray_projection COMMAND test_projection
+    "${CMAKE_CURRENT_SOURCE_DIR}/test/layers.ply" "${CMAKE_CURRENT_SOURCE_DIR}/field/RMUC2026.ply")
+endif()
+ament_package()

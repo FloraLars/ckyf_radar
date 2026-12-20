@@ -1,0 +1,22 @@
+# Colcon
+build/
+install/
+log/
+
+# IDEs and local agent state
+.idea/
+.cursor/
+.claude/
+
+# Python
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Weights: GPU-specific TensorRT engines and local model dumps
+models/
+*.engine
+
+# Maps over GitHub's 100MB file limit
+Lidar_ws/src/dynamic_cloud/config/RMUC2026.2.pcd
+Lidar_ws/src/dynamic_cloud/config/RMUC2026.back.pcd
