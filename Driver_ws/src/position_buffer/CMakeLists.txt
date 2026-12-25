@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(position_buffer)
+# Keep runtime assertions enabled in Release builds.
+add_compile_options(-UNDEBUG)
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(vision_msgs REQUIRED)

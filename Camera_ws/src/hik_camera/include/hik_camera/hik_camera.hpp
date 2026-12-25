@@ -18,7 +18,7 @@ enum class Transport { Usb, Gige };
 
 class HikCamera : public rclcpp::Node {
  public:
-  HikCamera(const std::string& node_name, const std::string& role,
+  HikCamera(const std::string& node_name,
             const CameraParams& params, Transport transport);
   ~HikCamera() override;
 
@@ -28,21 +28,18 @@ class HikCamera : public rclcpp::Node {
   bool streaming() const { return grabbing_; }
   bool open();
   void close();
-  bool is_open() const { return handle_ != nullptr; }
   bool start_grabbing();
   bool reconnect();
   // Poll once. On failure the output is empty.
-  bool read(scheduler::Frame& output);
+  bool read(radar::Frame& output);
   void stop_grabbing();
 
   const CameraParams& params() const { return params_; }
-  const std::string& role() const { return role_; }
 
  protected:
   bool convert_bayer(const uint8_t* raw, cv::Mat* rgb);
 
   CameraParams params_;
-  std::string role_;
   Transport transport_;
 
  private:

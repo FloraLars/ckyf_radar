@@ -6,6 +6,7 @@
 
 #include <opencv2/imgproc.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <mutex>
 #include <thread>
@@ -54,20 +55,23 @@ int bayer_code_from_pixel(unsigned int pixel_format) {
 
 }  // namespace
 
-HikCamera::HikCamera(const std::string& node_name, const std::string& role,
+HikCamera::HikCamera(const std::string& node_name,
                      const CameraParams& params, Transport transport)
     : Node(node_name),
       params_(params),
-      role_(role),
       transport_(transport) {}
 
-HikCamera::~HikCamera() { close(); }
+HikCamera::~HikCamera() {
+  close();
+  if (sdk_held_) SdkGuard::release();
+}
 
 bool HikCamera::open() {
   if (handle_ != nullptr) {
     return true;
   }
-  if (SdkGuard::acquire() != 0) {
+  // Keep MVS loaded across USB disconnects and failed enumeration attempts.
+  if (!sdk_held_ && SdkGuard::acquire() != 0) {
     RCLCPP_ERROR(get_logger(), "MV_CC_Initialize failed");
     return false;
   }
@@ -90,22 +94,24 @@ void HikCamera::close() {
     MV_CC_DestroyHandle(handle_);
     handle_ = nullptr;
   }
-  if (sdk_held_) {
-    SdkGuard::release();
-    sdk_held_ = false;
-  }
 }
 
 bool HikCamera::start_grabbing() {
   if (!handle_ || grabbing_) {
     return grabbing_;
   }
-  int ret = MV_CC_SetGrabStrategy(handle_, MV_GrabStrategy_LatestImagesOnly);
-  if (ret != MV_OK) {
-    RCLCPP_ERROR(get_logger(), "SetGrabStrategy failed: 0x%x", ret);
-    return false;
+  // Linux MVS supports this strategy for USB, but not native MV_GIGE_DEVICE.
+  // GigE uses the SDK's default OneByOne strategy.
+  if (transport_ == Transport::Usb) {
+    const int strategy = MV_CC_SetGrabStrategy(handle_, MV_GrabStrategy_LatestImagesOnly);
+    if (static_cast<unsigned int>(strategy) == MV_E_SUPPORT) {
+      RCLCPP_WARN(get_logger(), "LatestImagesOnly unsupported, using default grab strategy");
+    } else if (strategy != MV_OK) {
+      RCLCPP_ERROR(get_logger(), "SetGrabStrategy failed: 0x%x", strategy);
+      return false;
+    }
   }
-  ret = MV_CC_StartGrabbing(handle_);
+  const int ret = MV_CC_StartGrabbing(handle_);
   if (ret != MV_OK) {
     RCLCPP_ERROR(get_logger(), "StartGrabbing failed: 0x%x", ret);
     return false;
@@ -240,7 +246,7 @@ bool HikCamera::open_by_serial() {
       params_.serial.empty()) {
     if (usb_count != 1) {
       RCLCPP_ERROR(get_logger(),
-                   "main serial is empty but found %u USB cameras; fill device.yaml serial",
+                   "main serial is empty but found %u USB cameras; fill main.yaml serial",
                    usb_count);
       return false;
     }
@@ -264,11 +270,18 @@ int HikCamera::configure_device() {
   MV_CC_SetEnumValue(handle_, "GainAuto", MV_GAIN_MODE_OFF);
   MV_CC_SetEnumValue(handle_, "BalanceWhiteAuto", MV_BALANCEWHITE_AUTO_CONTINUOUS);
   MV_CC_SetEnumValue(handle_, "GammaSelector", MV_GAMMA_SELECTOR_USER);
-  MV_CC_SetFloatValue(handle_, "AcquisitionFrameRate",
-                      static_cast<float>(params_.acquisition_rate));
-  MV_CC_SetFloatValue(handle_, "ExposureTime",
-                      static_cast<float>(params_.exposure_time));
-  MV_CC_SetFloatValue(handle_, "Gain", static_cast<float>(params_.gain));
+  // Some models ignore AcquisitionFrameRate unless the limiter is enabled.
+  const int limiter = MV_CC_SetBoolValue(handle_, "AcquisitionFrameRateEnable", true);
+  if (limiter != MV_OK)
+    RCLCPP_WARN(get_logger(), "AcquisitionFrameRateEnable failed (0x%x)", limiter);
+  auto set_float = [&](const char* key, double requested) {
+    const int status = MV_CC_SetFloatValue(handle_, key, static_cast<float>(requested));
+    if (status != MV_OK)
+      RCLCPP_WARN(get_logger(), "%s=%.2f rejected (0x%x)", key, requested, status);
+  };
+  set_float("AcquisitionFrameRate",params_.acquisition_rate);
+  set_float("ExposureTime",params_.exposure_time);
+  set_float("Gain",params_.gain);
   MV_CC_SetIntValueEx(handle_, "Width", params_.width);
   MV_CC_SetIntValueEx(handle_, "Height", params_.height);
 
@@ -311,6 +324,11 @@ int HikCamera::configure_device() {
                  pixel.nCurValue);
     return 1;
   }
+  for (const char* key : {"ExposureTime","Gain","ResultingFrameRate"}) {
+    MVCC_FLOATVALUE value{};
+    if (MV_CC_GetFloatValue(handle_,key,&value)==MV_OK)
+      RCLCPP_INFO(get_logger(),"%s=%.2f",key,value.fCurValue);
+  }
   bayer_code_ = code;
   RCLCPP_INFO(get_logger(), "pixel format %u", pixel.nCurValue);
   return 0;
@@ -322,11 +340,29 @@ bool HikCamera::convert_bayer(const uint8_t* raw, cv::Mat* rgb) {
   }
   const cv::Mat bayer(params_.height, params_.width, CV_8UC1,
                       const_cast<uint8_t*>(raw));
+  // Sample the sensor data before demosaicing, without copying the frame.
+  if (seq_ % 30 == 0) {
+    unsigned sum = 0, peak = 0, count = 0;
+    for (int y = 0; y < bayer.rows; y += 31) {
+      auto row = bayer.ptr<uint8_t>(y);
+      for (int x = 0; x < bayer.cols; x += 31) {
+        const unsigned value = row[x];
+        sum += value;
+        peak = std::max(peak, value);
+        ++count;
+      }
+    }
+    const double mean = double(sum) / count;
+    if (mean < 1 && peak < 16)
+      RCLCPP_WARN(get_logger(), "Nearly black Bayer frame (mean=%.2f peak=%u). Check lens cap, aperture and lighting.", mean, peak);
+    else if (seq_ == 0)
+      RCLCPP_INFO(get_logger(), "First Bayer frame mean=%.2f peak=%u", mean, peak);
+  }
   cv::cvtColor(bayer, *rgb, bayer_code_);
   return !rgb->empty();
 }
 
-bool HikCamera::read(scheduler::Frame& output) {
+bool HikCamera::read(radar::Frame& output) {
   output = {};
   if (!grabbing_) {
     return false;
@@ -337,6 +373,7 @@ bool HikCamera::read(scheduler::Frame& output) {
     if (Clock::now() - last_frame_ >= std::chrono::seconds(2)) {
       RCLCPP_WARN(get_logger(), "no frames for 2 s (0x%x), reconnecting", ret);
       close();
+      retry_at_ = Clock::now() + std::chrono::seconds(2);
     }
     return false;
   }
@@ -354,11 +391,7 @@ bool HikCamera::read(scheduler::Frame& output) {
       info.nHeight == params_.height &&
       info.nFrameLen >= static_cast<size_t>(info.nWidth) * info.nHeight &&
       bayer_code_from_pixel(info.enPixelType) == bayer_code_) {
-    try {
-      valid = convert_bayer(frame.pBufAddr, rgb.get());
-    } catch (const cv::Exception& error) {
-      RCLCPP_ERROR(get_logger(), "Bayer conversion failed: %s", error.what());
-    }
+    valid = convert_bayer(frame.pBufAddr, rgb.get());
   }
   loan.reset();
   if (!valid || release_status != MV_OK) {

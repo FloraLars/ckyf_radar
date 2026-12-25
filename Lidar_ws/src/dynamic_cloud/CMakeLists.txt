@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.8)
 project(dynamic_cloud)
+# Keep runtime assertions enabled in Release builds.
+add_compile_options(-UNDEBUG)
 set(CMAKE_BUILD_TYPE "RELEASE")
 find_package (ament_cmake_auto REQUIRED) 
 ament_auto_find_build_dependencies ()

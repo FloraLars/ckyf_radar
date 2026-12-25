@@ -8,7 +8,7 @@
 class Preview : public QWidget {
  public:
   std::shared_ptr<const cv::Mat> current_image() const { return image_; }
-  void set_image(std::shared_ptr<const cv::Mat> image, std::vector<scheduler::Box> boxes = {},
+  void set_image(std::shared_ptr<const cv::Mat> image, std::vector<radar::Box> boxes = {},
                  std::vector<int> ids = {},
                  std::vector<std::optional<radar::Armor>> identities = {},
                  std::vector<std::optional<cv::Point3d>> positions = {}) {
@@ -66,7 +66,7 @@ class Preview : public QWidget {
   }
 
  private:
-  std::vector<scheduler::Box> boxes_;
+  std::vector<radar::Box> boxes_;
   std::vector<int> ids_;
   std::vector<std::optional<cv::Point3d>> positions_;
   std::vector<std::optional<radar::Armor>> identities_;

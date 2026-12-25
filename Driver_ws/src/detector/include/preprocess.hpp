@@ -9,7 +9,8 @@ class Preprocess {
   ~Preprocess() { cudaFree(rgb_); }
   Preprocess(const Preprocess&) = delete;
   Preprocess& operator=(const Preprocess&) = delete;
-  void run(const cv::Mat& rgb);
+  const cv::Mat& input_image() const { return resized_; }
+  cv::Rect run(const cv::Mat& rgb, bool close_range = false);
 
  private:
   TrtEngine& engine_;

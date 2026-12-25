@@ -1,3 +1,4 @@
+#include <cassert>
 #include "digit_logic.hpp"
 #include "trt_engine.hpp"
 
@@ -7,9 +8,8 @@ struct DigitClassifier::Impl {
   cv::Mat logits;
 
   explicit Impl(const std::string& path) : engine(path, 64) {
-    if (engine.input().shape != std::vector<int64_t>{1,3,64,64} ||
-        engine.output().shape != std::vector<int64_t>{1,6})
-      throw std::invalid_argument("Expected digit input [1,3,64,64] and logits [1,6]");
+    assert((engine.input().shape == std::vector<int64_t>{1,3,64,64}) &&
+           (engine.output().shape == std::vector<int64_t>{1,6}) && "Expected digit input [1,3,64,64] and logits [1,6]");
     logits.create(1, 6, engine.output().fp16 ? CV_16F : CV_32F);
   }
 };

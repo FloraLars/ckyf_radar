@@ -3,7 +3,7 @@
 <package format="3">
   <name>detector</name>
   <version>0.1.0</version>
-  <description>Detection frontend called by the scheduler.</description>
+  <description>TensorRT vehicle detector.</description>
   <maintainer email="floralord@todo.todo">floralord</maintainer>
   <license>MIT</license>
 

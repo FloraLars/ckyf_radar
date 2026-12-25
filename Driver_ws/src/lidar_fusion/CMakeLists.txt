@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 project(lidar_fusion)
+# Keep runtime assertions enabled in Release builds.
+add_compile_options(-UNDEBUG)
 find_package(ament_cmake REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core)
 find_package(sensor_msgs REQUIRED)

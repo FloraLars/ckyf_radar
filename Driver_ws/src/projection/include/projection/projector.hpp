@@ -14,6 +14,7 @@ class Projector {
             const std::vector<double>& distortion, const std::vector<double>& R,
             const std::vector<double>& t);
   ~Projector();
+  bool ready() const { return bool(impl_); }
   std::optional<cv::Point3d> pixel_to_world(cv::Point2d pixel) const;
   std::optional<cv::Point3d> vehicle_position(const cv::Rect2d& box) const;
 

@@ -3,6 +3,7 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <vision_msgs/msg/detection3_d_array.hpp>
 #include <optional>
+#include <deque>
 
 namespace lidar_fusion {
 using Cloud = sensor_msgs::msg::PointCloud2;
@@ -16,14 +17,21 @@ struct Observation {
   cv::Point3d ray;
 };
 
-// Single-threaded. The latest message replaces the previous one, including empty clouds.
+// Called only from the camera executor. Times are ROS seconds.
 class Fusion {
  public:
-  bool update(const Cloud& cloud, double received);
+  explicit Fusion(size_t capacity=10, double tolerance=0.080, double lifetime=0.500);
+  bool update(Cloud::ConstSharedPtr cloud, double received);
+  Cloud::ConstSharedPtr nearest(double stamp, double now);
   Output match(const std::vector<Observation>& cars, double stamp,
-               Positions& positions, bool blue = false) const;
+               Positions& positions, bool blue, double now);
+  std::optional<double> offset_ms() const { return offset_ms_; }
  private:
-  double received_ = 0, stamp_ = 0;
-  std::vector<cv::Point3d> points_;
+  struct Sample { double stamp; Cloud::ConstSharedPtr cloud; };
+  void prune(double now);
+  size_t capacity_;
+  double tolerance_, lifetime_, last_time_ = 0;
+  std::deque<Sample> history_;
+  std::optional<double> offset_ms_;
 };
 }

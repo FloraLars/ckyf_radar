@@ -2,9 +2,7 @@
 
 namespace hik_camera {
 
-MainCamera::MainCamera(const CameraParams& params,
-                       std::vector<double> lidar_extrinsics)
-    : HikCamera("hik_camera_main", "main", params, Transport::Usb),
-      lidar_extrinsics_(std::move(lidar_extrinsics)) {}
+MainCamera::MainCamera(const CameraParams& params)
+    : HikCamera("hik_camera_main", params, Transport::Usb) {}
 
 }  // namespace hik_camera

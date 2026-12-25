@@ -3,7 +3,7 @@
 #include <limits>
 
 namespace tracking {
-using scheduler::Box;
+using radar::Box;
 namespace {
 constexpr float high_score = 0.25f;
 constexpr int buffer_frames = 30;

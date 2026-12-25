@@ -1,10 +1,11 @@
 #pragma once
+#include <cassert>
 #include "digit_classifier.hpp"
 #include <opencv2/imgproc.hpp>
 
 namespace radar {
 inline cv::Mat digit_input(const cv::Mat& rgb) {
-  CV_Assert(!rgb.empty() && rgb.type() == CV_8UC3);
+  assert(!rgb.empty() && rgb.type() == CV_8UC3);
   int side = std::max(rgb.rows, rgb.cols);
   int dx = side - rgb.cols, dy = side - rgb.rows;
   cv::Mat square, resized;
@@ -24,7 +25,7 @@ inline cv::Mat digit_input(const cv::Mat& rgb) {
 inline Digit decode_digit(const cv::Mat& output) {
   cv::Mat logits;
   output.reshape(1,1).convertTo(logits, CV_32F);
-  CV_Assert(logits.total() == 6 && cv::checkRange(logits));
+  assert(logits.total() == 6 && cv::checkRange(logits));
   double peak;
   cv::Point best;
   cv::minMaxLoc(logits, nullptr, &peak, nullptr, &best);

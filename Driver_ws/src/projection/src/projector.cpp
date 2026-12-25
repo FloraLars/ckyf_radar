@@ -1,3 +1,4 @@
+#include <cassert>
 #include "projection/projector.hpp"
 
 #include <opencv2/calib3d.hpp>
@@ -8,7 +9,6 @@
 #include <vtkStaticCellLocator.h>
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
 
 namespace projection {
 struct Projector::Impl {
@@ -23,21 +23,25 @@ Projector::Projector(const std::string& mesh, const std::vector<double>& K,
                      const std::vector<double>& distortion, const std::vector<double>& R,
                      const std::vector<double>& t) : impl_(std::make_unique<Impl>()) {
   const auto n = distortion.size();
-  if (K.size()!=9 || R.size()!=9 || t.size()!=3 ||
-      !(n==0 || n==4 || n==5 || n==8 || n==12 || n==14))
-    throw std::invalid_argument("Invalid camera calibration dimensions");
+  if (!(K.size()==9 && R.size()==9 && t.size()==3 &&
+         (n==0 || n==4 || n==5 || n==8 || n==12 || n==14))) {
+    impl_.reset();
+    return;
+  }
   for (const auto* v : {&K, &distortion, &R, &t})
     for (double x : *v)
-      if (!std::isfinite(x)) throw std::invalid_argument("Non-finite calibration");
+      if (!std::isfinite(x)) { impl_.reset(); return; }
 
   auto& p = *impl_;
   p.K = cv::Matx33d(K.data());
   p.distortion = distortion;
   const cv::Matx33d rotation(R.data());
-  if (K[0]<=0 || K[4]<=0 || std::abs(K[8]-1)>1e-6 ||
-      std::abs(cv::determinant(rotation)-1)>1e-3 ||
-      cv::norm(rotation.t()*rotation-cv::Matx33d::eye())>1e-3)
-    throw std::invalid_argument("Invalid camera intrinsics or rotation");
+  if (!(K[0]>0 && K[4]>0 && std::abs(K[8]-1)<=1e-6 &&
+         std::abs(cv::determinant(rotation)-1)<=1e-3 &&
+         cv::norm(rotation.t()*rotation-cv::Matx33d::eye())<=1e-3)) {
+    impl_.reset();
+    return;
+  }
   p.camera_to_field = rotation.t();
   p.origin = -(p.camera_to_field * cv::Vec3d(t.data()));
 
@@ -45,8 +49,7 @@ Projector::Projector(const std::string& mesh, const std::vector<double>& K,
   reader->SetFileName(mesh.c_str());
   reader->Update();
   auto* field = reader->GetOutput();
-  if (!field || !field->GetNumberOfPolys())
-    throw std::runtime_error("Cannot read field mesh: " + mesh);
+  assert(field && field->GetNumberOfPolys() && "Cannot read field mesh");
 
   // A ray need only reach the farthest corner of the mesh bounds.
   const auto* bounds = field->GetBounds();
@@ -57,8 +60,11 @@ Projector::Projector(const std::string& mesh, const std::vector<double>& K,
     p.length = std::max(p.length, cv::norm(corner-p.origin));
     max_depth = std::max(max_depth, (rotation*(corner-p.origin))[2]);
   }
-  if (max_depth <= 0)
-    throw std::invalid_argument("Entire field behind camera. Check world-to-camera R and t");
+  // Uncalibrated cameras can still stream and open the calibration dialog.
+  if (max_depth <= 0) {
+    impl_.reset();
+    return;
+  }
   p.locator->SetDataSet(field);
   p.locator->BuildLocator();
 }
@@ -66,7 +72,7 @@ Projector::Projector(const std::string& mesh, const std::vector<double>& K,
 Projector::~Projector() = default;
 
 std::optional<cv::Point3d> Projector::pixel_to_world(cv::Point2d pixel) const {
-  if (!std::isfinite(pixel.x) || !std::isfinite(pixel.y)) return {};
+  if (!impl_ || !std::isfinite(pixel.x) || !std::isfinite(pixel.y)) return {};
   const auto& p = *impl_;
   std::vector<cv::Point2d> normalized;
   cv::undistortPoints(std::vector<cv::Point2d>{pixel}, normalized, p.K, p.distortion);

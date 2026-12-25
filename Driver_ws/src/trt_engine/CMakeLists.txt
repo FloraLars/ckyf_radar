@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.18)
 project(trt_engine LANGUAGES CXX)
+# Keep runtime assertions enabled in Release builds.
+add_compile_options(-UNDEBUG)
 find_package(ament_cmake REQUIRED)
 find_package(CUDAToolkit REQUIRED)
 set(TENSORRT_ROOT "$ENV{HOME}/test_ws/TensorRT-11.5.0.63" CACHE PATH "TensorRT SDK")

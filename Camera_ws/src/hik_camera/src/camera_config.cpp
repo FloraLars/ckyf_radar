@@ -1,8 +1,8 @@
+#include <cassert>
 #include "hik_camera/camera_config.hpp"
 
 #include <yaml-cpp/yaml.h>
 
-#include <stdexcept>
 
 namespace hik_camera {
 namespace {
@@ -27,90 +27,35 @@ std::vector<double> read_doubles(const YAML::Node& node) {
   return values;
 }
 
-CameraParams read_camera_params(const YAML::Node& node, CameraParams defaults) {
-  if (!node || node.IsNull()) {
-    return defaults;
-  }
-  if (node["name"]) {
-    defaults.name = node["name"].as<std::string>();
-  }
-  if (node["serial"]) {
-    defaults.serial = node["serial"].as<std::string>();
-  }
-  if (node["width"]) {
-    defaults.width = node["width"].as<int>();
-  }
-  if (node["height"]) {
-    defaults.height = node["height"].as<int>();
-  }
-  if (node["exposure_time"]) {
-    defaults.exposure_time = node["exposure_time"].as<double>();
-  }
-  if (node["gain"]) {
-    defaults.gain = node["gain"].as<double>();
-  }
-  if (node["acquisition_rate"]) {
-    defaults.acquisition_rate = node["acquisition_rate"].as<double>();
-  }
-  if (node["K"]) {
-    defaults.K = read_doubles(node["K"]);
-  }
-  if (node["dist_coeffs"]) {
-    defaults.dist_coeffs = read_doubles(node["dist_coeffs"]);
-  }
-  if (node["R"]) {
-    defaults.R = read_doubles(node["R"]);
-  }
-  if (node["t"]) {
-    defaults.t = read_doubles(node["t"]);
-  }
-  return defaults;
-}
-
 }  // namespace
 
-PackageConfig PackageConfig::load(const std::string& share_dir) {
-  const YAML::Node device = YAML::LoadFile(share_dir + "/config/device.yaml");
-  const YAML::Node cameras = YAML::LoadFile(share_dir + "/config/cameras.yaml");
-
+PackageConfig PackageConfig::load(const std::string& path) {
+  const auto root = YAML::LoadFile(path);
   PackageConfig config;
-  CameraParams main;
-  main.name = "main";
-  if (device["camera"]) {
-    main = read_camera_params(device["camera"], main);
+  auto& c = config.camera;
+  const auto device = root["camera"];
+  c.serial = device["serial"].as<std::string>("");
+  c.width = device["width"].as<int>(0);
+  c.height = device["height"].as<int>(0);
+  if (device["exposure_time"]) c.exposure_time = device["exposure_time"].as<double>();
+  if (device["gain"]) c.gain = device["gain"].as<double>();
+  if (device["acquisition_rate"]) c.acquisition_rate = device["acquisition_rate"].as<double>();
+  assert(c.width>0 && c.height>0 && c.acquisition_rate>0 && "Invalid camera dimensions or frame rate");
+  const auto calibration = root["calibration"];
+  if (calibration) {
+    c.K = read_doubles(calibration["K"]);
+    c.dist_coeffs = read_doubles(calibration["dist_coeffs"]);
+    c.R = read_doubles(calibration["R"]);
+    c.t = read_doubles(calibration["t"]);
   }
-  if (cameras["transform"]) {
-    const YAML::Node transform = cameras["transform"];
-    if (transform["K"]) {
-      main.K = read_doubles(transform["K"]);
-    }
-    if (transform["dist_coeffs"]) {
-      main.dist_coeffs = read_doubles(transform["dist_coeffs"]);
-    }
-    if (transform["R"]) {
-      main.R = read_doubles(transform["R"]);
-    }
-    if (transform["t"]) {
-      main.t = read_doubles(transform["t"]);
-    }
-  }
-  config.main = main;
-
-  if (device["lidar"] && device["lidar"]["extrinsics"]) {
-    config.lidar_extrinsics = read_doubles(device["lidar"]["extrinsics"]);
-  }
-
-  const YAML::Node aux_root = cameras["auxiliary_cameras"];
-  if (aux_root) {
-    config.aux_enabled = aux_root["enabled"] && aux_root["enabled"].as<bool>();
-    if (aux_root["prefer_main_distance_m"]) {
-      config.prefer_main_distance_m = aux_root["prefer_main_distance_m"].as<double>();
-    }
-    for (const auto& entry : aux_root["cameras"]) {
-      config.aux.push_back(read_camera_params(entry, CameraParams{}));
-    }
+  if (auto sync = root["lidar_sync"]) {
+    config.buffer_size = sync["buffer_size"].as<int>(0);
+    config.max_time_diff_ms = sync["max_time_diff_ms"].as<double>();
+    config.max_buffer_age_ms = sync["max_buffer_age_ms"].as<double>();
+    assert(config.buffer_size>=1 && config.buffer_size<=1000 &&
+           config.max_time_diff_ms>0 && config.max_buffer_age_ms>=config.max_time_diff_ms &&
+           config.max_buffer_age_ms<=60000 && "Invalid lidar_sync settings");
   }
   return config;
 }
-
 }  // namespace hik_camera

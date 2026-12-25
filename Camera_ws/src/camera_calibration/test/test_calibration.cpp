@@ -1,3 +1,4 @@
+#include <cassert>
 #include "camera_calibration/calibration.hpp"
 #include <opencv2/calib3d.hpp>
 #include <QApplication>
@@ -20,37 +21,35 @@ int main(int argc, char** argv) {
     cv::projectPoints(world,r,t,cv::Matx33d(K.data()),D,uv);
     auto result = calibration::solve(world,uv,K,D);
     std::cout << n << " pts: " << result.mean_error << " px\n";
-    CV_Assert(result.max_error<1e-4 && cv::norm(result.pose.t-t)<1e-5);
+    assert(result.error.empty() && result.max_error<1e-4 && cv::norm(result.pose.t-t)<1e-5);
   }
   calibration::Pose main{R,t}, aux{cv::Matx33d::eye(),{2,3,4}};
   auto restored = calibration::compose(main,calibration::relative(main,aux));
-  CV_Assert(cv::norm(restored.R-aux.R)<1e-9 && cv::norm(restored.t-aux.t)<1e-9);
+  assert(cv::norm(restored.R-aux.R)<1e-9 && cv::norm(restored.t-aux.t)<1e-9);
   QTemporaryDir dir;
-  auto file = dir.filePath("test.yaml");
-  CV_Assert(QFile::copy(argv[1],file));
+  for (auto name : {"main.yaml","aux0.yaml","aux1.yaml"})
+    assert(QFile::copy(QString(argv[1])+"/"+name,dir.filePath(name)));
+  auto file = dir.filePath("main.yaml");
   auto link = dir.filePath("link.yaml");
-  CV_Assert(QFile::link(file,link));
-  auto contents = [&] {
-    QFile input(file);
-    CV_Assert(input.open(QIODevice::ReadOnly));
+  assert(QFile::link(file,link));
+  auto contents = [&](QString name) {
+    QFile input(dir.filePath(name));
+    assert(input.open(QIODevice::ReadOnly));
     return input.readAll();
   };
-  const auto before = contents();
-  calibration::save(link.toStdString(),"main",main,false);
-  const auto after = contents();
-  const auto marker = "auxiliary_cameras:";
-  CV_Assert(before.contains(marker) && after.contains(marker));
-  CV_Assert(before.mid(before.indexOf(marker)) == after.mid(after.indexOf(marker)));
-  CV_Assert(after.startsWith(before.left(before.indexOf("transform:"))));
-  calibration::save(link.toStdString(),"aux0",aux,false);
-  calibration::save(link.toStdString(),"aux1",aux,false);
+  auto before = contents("aux0.yaml");
+  assert(calibration::save(link.toStdString(),"main",main,false).empty());
+  assert(before == contents("aux0.yaml") && contents("main.yaml").startsWith("#"));
+  assert(calibration::save(dir.filePath("aux0.yaml").toStdString(),"aux0",aux,false).empty());
+  assert(calibration::save(dir.filePath("aux1.yaml").toStdString(),"aux1",aux,false).empty());
   main.t[0]+=1;
-  calibration::save(link.toStdString(),"main",main,true);
-  auto config=YAML::LoadFile(file.toStdString());
-  CV_Assert(QFileInfo(link).isSymLink());
-  for (const auto& entry:config["auxiliary_cameras"]["cameras"])
-    CV_Assert(std::abs(entry["t"][0][0].as<double>()-2-R(0,0))<1e-8);
+  assert(calibration::save(link.toStdString(),"main",main,true).empty());
+  assert(QFileInfo(link).isSymLink());
+  for (auto name : {"aux0.yaml","aux1.yaml"}) {
+    auto entry=YAML::Load(contents(name).toStdString())["calibration"];
+    assert(std::abs(entry["t"][0][0].as<double>()-2-R(0,0))<1e-8);
+  }
   QTimer::singleShot(100,[] { if(auto* w=QApplication::activeModalWidget()) w->close(); });
-  CV_Assert(!calibration::open_dialog(nullptr,cv::Mat::zeros(720,1280,CV_8UC3),
+  assert(!calibration::open_dialog(nullptr,cv::Mat::zeros(720,1280,CV_8UC3),
                                    "main",K,D,argv[2],file.toStdString()));
 }

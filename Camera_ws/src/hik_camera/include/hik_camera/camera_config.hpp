@@ -6,7 +6,6 @@
 namespace hik_camera {
 
 struct CameraParams {
-  std::string name;
   std::string serial;
   int width = 0;
   int height = 0;
@@ -20,13 +19,10 @@ struct CameraParams {
 };
 
 struct PackageConfig {
-  CameraParams main;
-  std::vector<CameraParams> aux;
-  bool aux_enabled = false;
-  double prefer_main_distance_m = 1.5;
-  std::vector<double> lidar_extrinsics;
-
-  static PackageConfig load(const std::string& share_dir);
+  CameraParams camera;
+  int buffer_size = 10;
+  double max_time_diff_ms = 80, max_buffer_age_ms = 500;
+  static PackageConfig load(const std::string& path);
 };
 
 }  // namespace hik_camera

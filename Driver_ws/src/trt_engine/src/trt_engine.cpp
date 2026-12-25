@@ -1,3 +1,4 @@
+#include <cassert>
 #include "trt_engine.hpp"
 #include <NvInfer.h>
 #include <cstring>
@@ -7,6 +8,11 @@
 
 namespace inference {
 using namespace nvinfer1;
+
+void check_cuda(cudaError_t status) {
+  if (status != cudaSuccess) std::cerr << "CUDA: " << cudaGetErrorString(status) << '\n';
+  assert(status == cudaSuccess);
+}
 
 namespace {
 struct Logger final : ILogger {
@@ -38,9 +44,10 @@ TrtEngine::TrtEngine(const std::string& path) : TrtEngine(path, 0) {}
 
 TrtEngine::TrtEngine(const std::string& path, int image_size) : impl_(std::make_unique<Impl>()) {
   std::ifstream file(path, std::ios::binary);
-  if (!file) throw std::runtime_error("Cannot open " + path);
+  if (!file) std::cerr << "Cannot open " << path << std::endl;
+  assert(file);
   std::vector<char> data(std::istreambuf_iterator<char>(file), {});
-  if (data.size() < 5) throw std::runtime_error("Truncated engine");
+  assert(data.size() >= 5 && "Truncated engine");
   // Ultralytics prepends a little-endian JSON length and the JSON itself.
   uint32_t len;
   std::memcpy(&len, data.data(), sizeof(len));
@@ -51,43 +58,46 @@ TrtEngine::TrtEngine(const std::string& path, int image_size) : impl_(std::make_
   auto& p = *impl_;
   check_cuda(cudaStreamCreate(&p.stream));
   p.runtime.reset(createInferRuntime(logger));
-  if (!p.runtime) throw std::runtime_error("Cannot create TensorRT runtime");
+  assert((p.runtime) && "Cannot create TensorRT runtime");
   p.engine.reset(p.runtime->deserializeCudaEngine(data.data() + offset, data.size() - offset));
-  if (!p.engine) throw std::runtime_error("Cannot deserialize " + path);
+  if (!p.engine) {
+    check_cuda(cudaGetLastError());
+    std::cerr << "Cannot deserialize " << path << std::endl;
+    assert(p.engine);
+  }
   auto& engine = *p.engine;
-  if (engine.getNbIOTensors() != 2) throw std::runtime_error("Expected one input and one output");
+  assert(engine.getNbIOTensors() == 2 && "Expected one input and one output");
   p.context.reset(engine.createExecutionContext());
-  if (!p.context) throw std::runtime_error("Cannot create execution context");
+  assert((p.context) && "Cannot create execution context");
   if (image_size > 0) {
     for (int i = 0; i < 2; ++i) {
       auto name = engine.getIOTensorName(i);
-      if (engine.getTensorIOMode(name) == TensorIOMode::kINPUT &&
-          !p.context->setInputShape(name, Dims4{1, 3, image_size, image_size}))
-        throw std::runtime_error("Unsupported model input size");
+      if (engine.getTensorIOMode(name) == TensorIOMode::kINPUT) {
+        const bool set = p.context->setInputShape(name, Dims4{1, 3, image_size, image_size});
+        assert(set && "Unsupported model input size");
+      }
     }
   }
   for (int i = 0; i < 2; ++i) {
     const char* name = engine.getIOTensorName(i);
     auto& t = engine.getTensorIOMode(name) == TensorIOMode::kINPUT ? p.input : p.output;
     auto type = engine.getTensorDataType(name);
-    if (t.device || engine.getTensorFormat(name) != TensorFormat::kLINEAR ||
-        engine.getTensorLocation(name) != TensorLocation::kDEVICE ||
-        (type != DataType::kFLOAT && type != DataType::kHALF))
-      throw std::runtime_error("Expected linear FP32/FP16 device tensors");
+    assert(!t.device && engine.getTensorFormat(name) == TensorFormat::kLINEAR &&
+           engine.getTensorLocation(name) == TensorLocation::kDEVICE &&
+           (type == DataType::kFLOAT || type == DataType::kHALF) && "Expected linear FP32/FP16 device tensors");
     t.name = name;
     t.fp16 = type == DataType::kHALF;
     t.bytes = t.fp16 ? 2 : 4;
     const auto dims = p.context->getTensorShape(name);
-    if (dims.nbDims <= 0) throw std::runtime_error("Invalid tensor rank");
+    assert(dims.nbDims > 0 && "Invalid tensor rank");
     for (int j = 0; j < dims.nbDims; ++j) {
-      if (dims.d[j] <= 0 || size_t(dims.d[j]) > SIZE_MAX / t.bytes)
-        throw std::runtime_error("Expected static tensor dimensions");
+      assert(dims.d[j] > 0 && size_t(dims.d[j]) <= SIZE_MAX / t.bytes && "Expected static tensor dimensions");
       t.shape.push_back(dims.d[j]);
       t.bytes *= dims.d[j];
     }
     check_cuda(cudaMalloc(&t.device, t.bytes));
-    if (!p.context->setTensorAddress(name, t.device))
-      throw std::runtime_error("Cannot bind " + t.name);
+    const bool bound = p.context->setTensorAddress(name, t.device);
+    assert(bound && "Cannot bind tensor");
   }
 }
 
@@ -97,8 +107,11 @@ const Tensor& TrtEngine::output() const { return impl_->output; }
 cudaStream_t TrtEngine::stream() const { return impl_->stream; }
 
 void TrtEngine::infer(void* host_output, size_t bytes) {
-  if (!host_output || bytes != output().bytes) throw std::invalid_argument("Output size mismatch");
-  if (!impl_->context->enqueueV3(stream())) throw std::runtime_error("enqueueV3 failed");
+  assert(host_output && bytes == output().bytes && "Output size mismatch");
+  if (!impl_->context->enqueueV3(stream())) {
+    check_cuda(cudaGetLastError());
+    assert(false && "enqueueV3 failed");
+  }
   check_cuda(cudaMemcpyAsync(host_output, output().device, bytes, cudaMemcpyDeviceToHost, stream()));
   check_cuda(cudaStreamSynchronize(stream()));
 }

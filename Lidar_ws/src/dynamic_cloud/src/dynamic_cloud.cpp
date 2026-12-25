@@ -1,5 +1,6 @@
 #include "dynamic_cloud.h"
-#include <ament_index_cpp/get_package_share_directory.hpp>
+#include <ament_index_cpp/has_resource.hpp>
+#include <cassert>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -46,7 +47,7 @@ std::vector<BoxFilter> ReadBoxListParam(
             name + " 必须按每6个值组成一个区域 "
                    "[x_min, x_max, y_min, y_max, z_min, z_max]";
         RCLCPP_ERROR(node.get_logger(), "%s", message.c_str());
-        throw std::invalid_argument(message);
+        assert(false && "Invalid lidar configuration (see ROS log)");
     }
 
     std::vector<BoxFilter> boxes;
@@ -64,7 +65,7 @@ std::vector<BoxFilter> ReadBoxListParam(
                 name + " 第" + std::to_string(offset / 6 + 1) +
                 "个区域边界非法，要求各维min < max且不能包含NaN";
             RCLCPP_ERROR(node.get_logger(), "%s", message.c_str());
-            throw std::invalid_argument(message);
+            assert(false && "Invalid lidar configuration (see ROS log)");
         }
         boxes.push_back(box);
     }
@@ -141,16 +142,9 @@ DynamicCloud::DynamicCloud(const rclcpp::NodeOptions& node_options)
     double half_split_position = 14.0;
     bool near_half_positive = false;
     std::string default_map_path = "config/RM2026.pcd";
-    try {
-        default_map_path =
-            ament_index_cpp::get_package_share_directory("dynamic_cloud") +
-            "/config/RM2026.pcd";
-    }
-    catch (const std::exception& ex) {
-        RCLCPP_WARN(
-            this->get_logger(),
-            "Failed to resolve map path from ament index: %s", ex.what());
-    }
+    std::string prefix;
+    if (ament_index_cpp::has_resource("packages", "dynamic_cloud", &prefix))
+        default_map_path = prefix + "/share/dynamic_cloud/config/RMUC2026.pcd";
     this->declare_parameter<std::string>("map_path", default_map_path);
     this->declare_parameter<double>("voxel_leaf_size", voxel_leaf_size_);
     this->declare_parameter<int>("accumulate_time", accumulate_time);
@@ -561,15 +555,12 @@ void DynamicCloud::callback(
         std::chrono::steady_clock::now();
     geometry_msgs::msg::TransformStamped transform_stamped;
     auto ta = std::chrono::steady_clock::now();
-    try {
-        transform_stamped = tf_buffer_.lookupTransform(
-            "rm_frame", msg->header.frame_id, tf2::TimePointZero);
-    }
-    catch (tf2::TransformException& ex) {
-        RCLCPP_ERROR(rclcpp::get_logger("rclcpp"), "Transform error: %s",
-                     ex.what());
+    if (!tf_buffer_.canTransform("rm_frame", msg->header.frame_id, tf2::TimePointZero)) {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "Waiting for rm_frame transform");
         return;
     }
+    transform_stamped = tf_buffer_.lookupTransform(
+        "rm_frame", msg->header.frame_id, tf2::TimePointZero);
     pcl::PointCloud<pcl::PointXYZ> transformed_cloud;
     auto                           transform = Eigen::Affine3f::Identity();
     transform.translation() << transform_stamped.transform.translation.x,

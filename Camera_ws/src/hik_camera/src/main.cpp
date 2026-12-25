@@ -1,6 +1,9 @@
 #include "hik_camera/aux_camera.hpp"
 #include "hik_camera/main_camera.hpp"
 #include "preview.hpp"
+#include <QLabel>
+#include <QScreen>
+#include "timing.hpp"
 #include "camera_calibration/calibration.hpp"
 #include <QShortcut>
 #include <QMessageBox>
@@ -34,66 +37,73 @@ int main(int argc, char** argv) {
   }
 
   const auto share = ament_index_cpp::get_package_share_directory("hik_camera");
-  const auto yaml = share + "/config/cameras.yaml";
-  const auto config = hik_camera::PackageConfig::load(share);
+  const auto yaml = share + "/config/" + role + ".yaml";
+  const auto config = hik_camera::PackageConfig::load(yaml);
   std::shared_ptr<hik_camera::HikCamera> camera;
   if (role == "main") {
-    camera = std::make_shared<hik_camera::MainCamera>(config.main, config.lidar_extrinsics);
+    camera = std::make_shared<hik_camera::MainCamera>(config.camera);
   } else {
     const size_t index = role == "aux0" ? 0 : 1;
-    if (!config.aux_enabled || index >= config.aux.size() || config.aux[index].serial.empty()) {
+    if (config.camera.serial.empty()) {
       std::cerr << role << " disabled or missing serial\n";
       rclcpp::shutdown();
       return 0;
     }
-    camera = std::make_shared<hik_camera::AuxCamera>(index, config.aux[index]);
+    camera = std::make_shared<hik_camera::AuxCamera>(index, config.camera);
   }
 
   const std::string model = args.size() > 3 ? args[3] : "off";
   std::unique_ptr<projection::Projector> projector;
+  const bool close_range = role=="main" && camera->declare_parameter<bool>("close_range",false);
   const bool project = model != "off";
   const bool blue = camera->declare_parameter<bool>("blue",false);
-  lidar_fusion::Fusion fusion;
+  lidar_fusion::Fusion fusion(config.buffer_size, config.max_time_diff_ms/1000.,
+                              config.max_buffer_age_ms/1000.);
   rclcpp::Subscription<lidar_fusion::Cloud>::SharedPtr clusters;
   rclcpp::Publisher<positions::Frame>::SharedPtr publisher;
   if (project && (role!="main" || args.size()==6))
     publisher = camera->create_publisher<positions::Frame>(positions::topic(role),1);
   if (role == "main" && project && args.size()==6) {
     clusters = camera->create_subscription<lidar_fusion::Cloud>(
-        "/livox/lidar_cluster",rclcpp::SensorDataQoS().keep_last(1),
+        "/livox/lidar_cluster",rclcpp::SensorDataQoS().keep_last(config.buffer_size),
         [&](lidar_fusion::Cloud::ConstSharedPtr cloud) {
-          if (!fusion.update(*cloud,camera->now().seconds()))
+          if (!fusion.update(std::move(cloud),camera->now().seconds()))
             RCLCPP_WARN_THROTTLE(camera->get_logger(),*camera->get_clock(),5000,
-                                 "Expected FLOAT32 xyz clusters in rm_frame");
+                                 "Rejected clusters: check rm_frame and ROS timestamps");
         });
   }
   std::filesystem::file_time_type modified{};
   auto reload_projection = [&] {
     if (!project) return;
-    projector.reset();
-    try {
-      modified = std::filesystem::last_write_time(yaml);
-      const auto fresh = hik_camera::PackageConfig::load(share);
-      const auto& params = role == "main" ? fresh.main : fresh.aux.at(role == "aux0" ? 0 : 1);
-      if (params.serial != camera->params().serial)
-        throw std::runtime_error("Camera serial changed, restart required");
-      const auto mesh = ament_index_cpp::get_package_share_directory("projection")
-                        + "/field/RMUC2026.ply";
-      projector = std::make_unique<projection::Projector>(
-          mesh, params.K, params.dist_coeffs, params.R, params.t);
-    } catch (const std::exception& e) {
-      RCLCPP_ERROR(camera->get_logger(), "%s projection disabled for %s: %s",
-                   role.c_str(), camera->params().serial.c_str(), e.what());
+    std::error_code ec;
+    modified = std::filesystem::last_write_time(yaml,ec);
+    if (ec) return;
+    const auto fresh = hik_camera::PackageConfig::load(yaml);
+    const auto& params = fresh.camera;
+    if (params.serial != camera->params().serial || params.K.size()!=9 ||
+        params.R.size()!=9 || params.t.size()!=3) {
+      RCLCPP_WARN(camera->get_logger(), "Check serial and calibration before projection");
+      return;
     }
+    const auto mesh = ament_index_cpp::get_package_share_directory("projection")
+                      + "/field/RMUC2026.ply";
+    auto candidate = std::make_unique<projection::Projector>(
+        mesh, params.K, params.dist_coeffs, params.R, params.t);
+    if (!candidate->ready()) {
+      RCLCPP_WARN(camera->get_logger(), "Projection unavailable, check camera calibration");
+      return;
+    }
+    projector = std::move(candidate);
   };
   reload_projection();
-  std::unique_ptr<scheduler::Detector> detector;
+  std::unique_ptr<radar::Detector> detector;
   std::unique_ptr<radar::ArmorDetector> armor;
   bool armor_enabled = args.size() == 6;
   tracking::BotSort tracker;
-  bool failed = false;
+  bool inspect_next = false;
   std::unique_ptr<QApplication> app;
   std::unique_ptr<Preview> preview;
+  std::unique_ptr<QLabel> comparison_view;
   if (debug == "on_debug") {
     app = std::make_unique<QApplication>(argc, argv);
     preview = std::make_unique<Preview>();
@@ -105,26 +115,30 @@ int main(int argc, char** argv) {
     QObject::connect(shortcut,&QShortcut::activated,preview.get(),[&] {
       auto image = preview->current_image();
       if (!image) return;
-      try {
-        const auto& params = camera->params();
-        auto points = ament_index_cpp::get_package_share_directory("camera_calibration")
-                      + "/config/keypoints.txt";
-        if (calibration::open_dialog(preview.get(),*image,role,params.K,params.dist_coeffs,
-                                     points,yaml)) {
-          RCLCPP_INFO(camera->get_logger(), "Saved %s extrinsics to %s",role.c_str(),yaml.c_str());
-          reload_projection();
-        }
-      } catch (const std::exception& e) {
-        QMessageBox::warning(preview.get(),"标定失败",e.what());
+      const auto params = hik_camera::PackageConfig::load(yaml).camera;
+      auto points = ament_index_cpp::get_package_share_directory("camera_calibration")
+                    + "/config/keypoints.txt";
+      if (calibration::open_dialog(preview.get(),*image,role,params.K,params.dist_coeffs,
+                                   points,yaml)) {
+        RCLCPP_INFO(camera->get_logger(), "Saved %s extrinsics to %s",role.c_str(),yaml.c_str());
+        reload_projection();
       }
       tracker.reset();
     });
+    if (project) {
+      preview->setWindowTitle(preview->windowTitle() + " | B: 推理对照");
+      auto* inspect = new QShortcut(QKeySequence(Qt::Key_B),preview.get());
+      inspect->setAutoRepeat(false);
+      QObject::connect(inspect,&QShortcut::activated,preview.get(),[&]{ inspect_next=true; });
+    }
     preview->show();
   }
 
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(camera);
   using Clock = std::chrono::steady_clock;
+  Timing timing;
+  const bool metrics = camera->declare_parameter<bool>("timing",true);
   Clock::time_point next_log{};
   RCLCPP_INFO(camera->get_logger(), "%s %s", role.c_str(), debug.c_str());
   while (rclcpp::ok()) {
@@ -133,7 +147,12 @@ int main(int argc, char** argv) {
       app->processEvents();
       if (!preview->isVisible()) break;
     }
-    scheduler::Frame frame;
+    if (metrics) {
+      auto report = timing.report(Clock::now());
+      if (!report.empty()) RCLCPP_INFO(camera->get_logger(),"%s %s",role.c_str(),report.c_str());
+    }
+    radar::Frame frame;
+    const auto begin = Clock::now();
     if ((!camera->streaming() && !camera->reconnect()) || !camera->read(frame)) {
       if (!camera->streaming()) {
         tracker.reset();
@@ -142,40 +161,38 @@ int main(int argc, char** argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(camera->streaming() ? 1 : 30));
       continue;
     }
-    std::vector<scheduler::Box> boxes;
+    if (metrics) timing.record(Timing::Read,begin);
+    std::vector<radar::Box> boxes;
     std::vector<int> track_ids;
-    if (model != "off" && !failed) {
-      try {
-        if (!detector) {
-          detector = std::make_unique<scheduler::Detector>(model, role == "main" ? 1280 : 640);
-          RCLCPP_INFO(camera->get_logger(), "Loaded %s", model.c_str());
-        }
-        if (role == "main") {
-          boxes = detector->detect(*frame.image, tracking::BotSort::low_score);
-          track_ids = tracker.update(boxes);
-        } else {
-          boxes = detector->detect(*frame.image);
-        }
-      } catch (const std::exception& error) {
-        RCLCPP_ERROR(camera->get_logger(), "%s: %s, capture only until restart",
-                     model.c_str(), error.what());
-        failed = true;
-        detector.reset();
-        if (preview) preview->setWindowTitle(QString::fromStdString(role + " - inference failed"));
+    cv::Mat comparison;
+    if (project) {
+      if (!detector) {
+        detector = std::make_unique<radar::Detector>(model, role == "main" ? 1280 : 640);
+        RCLCPP_INFO(camera->get_logger(), "Loaded %s", model.c_str());
+      }
+      auto start=Clock::now();
+      boxes = detector->detect(*frame.image, role=="main" ? tracking::BotSort::low_score : 0.3f,
+                               close_range, inspect_next ? &comparison : nullptr);
+      if (metrics) timing.record(Timing::Car,start);
+      if (role=="main") {
+        start=Clock::now();
+        track_ids = tracker.update(boxes);
+        if (metrics) timing.record(Timing::Track,start);
       }
     }
     std::vector<std::optional<radar::Armor>> identities(boxes.size());
     if (detector && armor_enabled && !boxes.empty()) {
-      try {
-        if (!armor) armor = std::make_unique<radar::ArmorDetector>(args[4], args[5]);
-        for (size_t i = 0; i < boxes.size(); ++i) {
-          if (!track_ids.empty() && track_ids[i] < 0) continue;
-          identities[i] = armor->detect(*frame.image, boxes[i]);
-        }
-      } catch (const std::exception& error) {
-        RCLCPP_ERROR(camera->get_logger(), "Armor disabled until restart: %s", error.what());
-        armor_enabled = false;
-        armor.reset();
+      if (!armor) armor = std::make_unique<radar::ArmorDetector>(args[4], args[5]);
+      const auto start=Clock::now();
+      double digit_ms=0;
+      for (size_t i = 0; i < boxes.size(); ++i) {
+        if (!track_ids.empty() && track_ids[i] < 0) continue;
+        identities[i] = armor->detect(*frame.image, boxes[i]);
+        digit_ms+=armor->last_digit_ms();
+      }
+      if (metrics) {
+        timing.samples[Timing::Armor].push_back(Timing::ms(start)-digit_ms);
+        if (digit_ms>0) timing.samples[Timing::Digit].push_back(digit_ms);
       }
     }
     int count = detector ? static_cast<int>(boxes.size()) : -1;
@@ -184,6 +201,7 @@ int main(int argc, char** argv) {
     std::vector<std::optional<cv::Point3d>> positions;
     std::vector<lidar_fusion::Observation> observations;
     if (projector) {
+      auto start=Clock::now();
       positions.resize(boxes.size());
       for (size_t i=0; i<boxes.size(); ++i) {
         if (role=="main" && (!identities[i] || i>=track_ids.size() || track_ids[i]<0)) continue;
@@ -197,9 +215,13 @@ int main(int argc, char** argv) {
           positions[i] = blue ? cv::Point3d(28-ray->x,15-ray->y,ray->z) : *ray;
         }
       }
+      if (metrics) timing.record(Timing::Projection,start);
     }
     if (publisher && role=="main") {
-      publisher->publish(fusion.match(observations,frame.stamp,positions,blue));
+      auto start=Clock::now();
+      executor.spin_some();  // Include clusters received during inference.
+      publisher->publish(fusion.match(observations,frame.stamp,positions,blue,camera->now().seconds()));
+      if (metrics) timing.record(Timing::Fusion,start);
     } else if (publisher) {
       auto msg = positions::make_frame(frame.stamp,blue);
       for (size_t i=0; i<positions.size(); ++i) {
@@ -211,8 +233,14 @@ int main(int argc, char** argv) {
       }
       publisher->publish(msg);
     }
+    if (metrics) timing.record(Timing::Total,begin);
     const auto now = Clock::now();
     if (now >= next_log) {
+      if (metrics && clusters) {
+        auto dt = fusion.offset_ms();
+        if (dt) RCLCPP_INFO(camera->get_logger(),"lidar - image = %.2f ms",*dt);
+        else RCLCPP_WARN(camera->get_logger(),"No cluster frame within %.1f ms",config.max_time_diff_ms);
+      }
       if (project) {
         std::error_code ec;
         const auto stamp = std::filesystem::last_write_time(yaml,ec);
@@ -221,6 +249,11 @@ int main(int argc, char** argv) {
       RCLCPP_INFO(camera->get_logger(), "%s seq=%lu RGB %dx%d stamp=%.6f vehicles=%d",
                   role.c_str(), static_cast<unsigned long>(frame.seq),
                   frame.image->cols, frame.image->rows, frame.stamp, count);
+      if (role=="main" && preview && !boxes.empty()) {
+        const auto& b=boxes.front();
+        RCLCPP_INFO(camera->get_logger(),"raw=%zu top=%.3f box=(%.0f,%.0f,%.0f,%.0f) close_range=%d",
+                    boxes.size(),b.score,b.x1,b.y1,b.x2,b.y2,close_range);
+      }
       for (size_t i = 0; i < positions.size(); ++i) {
         if (!positions[i]) continue;
         const auto& point = *positions[i];
@@ -229,6 +262,18 @@ int main(int argc, char** argv) {
                     role.c_str(), i, label.c_str(), point.x, point.y, point.z);
       }
       next_log = now + std::chrono::seconds(1);
+    }
+    if (!comparison.empty()) {
+      inspect_next = false;
+      if (!comparison_view) comparison_view = std::make_unique<QLabel>();
+      comparison_view->setWindowTitle(QString::fromStdString(role + " frame " + std::to_string(frame.seq)));
+      QImage image(comparison.data,comparison.cols,comparison.rows,comparison.step,QImage::Format_RGB888);
+      auto bounds = QApplication::primaryScreen()->availableGeometry().size()*0.9;
+      comparison_view->setPixmap(QPixmap::fromImage(image).scaled(
+          bounds.boundedTo(image.size()),Qt::KeepAspectRatio,Qt::SmoothTransformation));
+      comparison_view->adjustSize();
+      comparison_view->show();
+      comparison_view->raise();
     }
     if (preview) preview->set_image(frame.image, std::move(boxes), std::move(track_ids),
                                     std::move(identities), std::move(positions));

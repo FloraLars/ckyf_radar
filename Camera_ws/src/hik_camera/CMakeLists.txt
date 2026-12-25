@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.8)
 project(hik_camera)
+# Keep runtime assertions enabled in Release builds.
+add_compile_options(-UNDEBUG)
 set(CMAKE_BUILD_TYPE "RELEASE")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,6 +61,12 @@ set_target_properties(hik_camera_node PROPERTIES
 
 
 if(BUILD_TESTING)
+  add_executable(test_timing test/test_timing.cpp)
+  add_test(NAME timing COMMAND test_timing)
+  add_test(NAME launch_roles COMMAND /usr/bin/python3 -B "${CMAKE_CURRENT_SOURCE_DIR}/test/test_launch.py")
+  add_executable(config_test test/config_test.cpp src/camera_config.cpp)
+  target_link_libraries(config_test Qt5::Core yaml-cpp)
+  add_test(NAME config_isolation COMMAND config_test "${CMAKE_CURRENT_SOURCE_DIR}/config")
   ament_auto_add_executable(check_projection test/check_projection.cpp)
   target_link_libraries(check_projection hik_camera projection::projection)
   ament_auto_add_executable(test_models test/test_models.cpp)

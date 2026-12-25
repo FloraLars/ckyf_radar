@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.8)
 project(botsort LANGUAGES CXX)
+# Keep runtime assertions enabled in Release builds.
+add_compile_options(-UNDEBUG)
 find_package(ament_cmake_auto REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core)
 ament_auto_find_build_dependencies(REQUIRED pipeline_types)

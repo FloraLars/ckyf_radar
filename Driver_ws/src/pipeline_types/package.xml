@@ -3,12 +3,11 @@
 <package format="3">
   <name>pipeline_types</name>
   <version>0.1.0</version>
-  <description>Shared Frame / Box / Result types for the camera pipeline.</description>
+  <description>Shared Frame / Box types for the camera pipeline.</description>
   <maintainer email="floralord@todo.todo">floralord</maintainer>
   <license>MIT</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
-  <depend>rclcpp</depend>
   <depend>libopencv-dev</depend>
 
   <export>

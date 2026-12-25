@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.8)
 project(localization)
+# Keep runtime assertions enabled in Release builds.
+add_compile_options(-UNDEBUG)
 set(CMAKE_BUILD_TYPE "RELEASE") 
 #gicp配准需要release编译
 

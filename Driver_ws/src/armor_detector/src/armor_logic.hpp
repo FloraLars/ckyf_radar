@@ -1,4 +1,5 @@
 #pragma once
+#include <cassert>
 #include "armor_detector.hpp"
 #include "digit_classifier.hpp"
 #include <algorithm>
@@ -25,7 +26,7 @@ struct Letterbox {
 };
 
 inline std::vector<Plate> decode_plates(const cv::Mat& data, cv::Rect car) {
-  CV_Assert(data.type() == CV_32F && data.rows == 7 && !car.empty());
+  assert(data.type() == CV_32F && data.rows == 7 && !car.empty());
   Letterbox pad(car.size());
   std::vector<Plate> plates, kept;
   for (int i=0; i<data.cols; ++i) {

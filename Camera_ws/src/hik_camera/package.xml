@@ -14,6 +14,7 @@
   <depend>yaml-cpp</depend>
   <depend>pipeline_types</depend>
   <depend>detector</depend>
+  <depend>trt_engine</depend>
   <depend>armor_detector</depend>
   <depend>digit_classifier</depend>
   <exec_depend>ament_index_python</exec_depend>

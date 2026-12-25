@@ -1,5 +1,6 @@
 #pragma once
 #include "pipeline_types.hpp"
+#include <vector>
 #include <array>
 
 namespace tracking {
@@ -9,7 +10,7 @@ class BotSort {
  public:
   static constexpr float low_score = 0.1f;
   // One ID per detection. -1 means no confirmed observation this frame.
-  std::vector<int> update(const std::vector<scheduler::Box>& boxes);
+  std::vector<int> update(const std::vector<radar::Box>& boxes);
   void reset() { tracks_.clear(); first_ = true; }
 
  private:
@@ -22,8 +23,8 @@ class BotSort {
     int id, missed;
     bool confirmed;
     std::array<Axis, 4> state;  // cx, cy, width, height with independent velocities
-    scheduler::Box predict();
-    void correct(const scheduler::Box& box);
+    radar::Box predict();
+    void correct(const radar::Box& box);
   };
   std::vector<Track> tracks_;
   int next_id_ = 1;

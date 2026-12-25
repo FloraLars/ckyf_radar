@@ -2,7 +2,6 @@
 
 #include <cuda_runtime_api.h>
 #include <memory>
-#include <stdexcept>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -33,8 +32,6 @@ class TrtEngine {
   std::unique_ptr<Impl> impl_;
 };
 
-inline void check_cuda(cudaError_t status) {
-  if (status != cudaSuccess) throw std::runtime_error(cudaGetErrorString(status));
-}
+void check_cuda(cudaError_t status);
 
 }  // namespace inference

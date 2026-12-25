@@ -16,7 +16,8 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/header.hpp>
 #include <std_srvs/srv/trigger.hpp>
-#include <ament_index_cpp/get_package_share_directory.hpp>
+#include <ament_index_cpp/has_resource.hpp>
+#include <cassert>
 #include <pcl_conversions/pcl_conversions.h>
 #include <pcl/io/pcd_io.h>
 #include <pcl/kdtree/kdtree_flann.h>
@@ -152,15 +153,9 @@ public:
             "ndt.neighborhood_search", ndt_neighborhood_search_);
 
         std::string default_map_path = "config/RM2026.pcd";
-        try {
-            default_map_path =
-                ament_index_cpp::get_package_share_directory("dynamic_cloud") +
-                "/config/RM2026.pcd";
-        } catch (const std::exception& ex) {
-            RCLCPP_WARN(this->get_logger(),
-                        "Failed to resolve map path from ament index: %s",
-                        ex.what());
-        }
+        std::string prefix;
+        if (ament_index_cpp::has_resource("packages", "dynamic_cloud", &prefix))
+            default_map_path = prefix + "/share/dynamic_cloud/config/RMUC2026.pcd";
         std::string target_pcd_file =
             this->get_parameter("map_path").as_string();
         if (target_pcd_file.empty()) {
@@ -175,7 +170,7 @@ public:
                 "'gicp'、'ndt'或'gicp_ndt'，"
                 "当前值为'" + backend_ + "'";
             RCLCPP_FATAL(this->get_logger(), "%s", message.c_str());
-            throw std::invalid_argument(message);
+            assert(false && "Invalid lidar configuration (see ROS log)");
         }
         enable_registration_ =
             this->get_parameter("enable_registration").as_bool();
@@ -406,7 +401,7 @@ public:
                 "ndt.neighborhood_search仅支持kdtree/direct26/direct7/direct1，"
                 "当前值为'" + ndt_neighborhood_search_ + "'";
             RCLCPP_FATAL(this->get_logger(), "%s", message.c_str());
-            throw std::invalid_argument(message);
+            assert(false && "Invalid lidar configuration (see ROS log)");
         }
 
         auto initial_vec =

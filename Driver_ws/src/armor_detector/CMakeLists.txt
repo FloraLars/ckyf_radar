@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.18)
 project(armor_detector)
+# Keep runtime assertions enabled in Release builds.
+add_compile_options(-UNDEBUG)
 find_package(ament_cmake_auto REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc dnn)
 find_package(CUDAToolkit REQUIRED)

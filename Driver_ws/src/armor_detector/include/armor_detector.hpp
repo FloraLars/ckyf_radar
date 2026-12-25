@@ -17,7 +17,8 @@ class ArmorDetector {
  public:
   ArmorDetector(const std::string& engine, const std::string& digits);
   ~ArmorDetector();
-  std::optional<Armor> detect(const cv::Mat& rgb, const scheduler::Box& car);
+  double last_digit_ms() const;
+  std::optional<Armor> detect(const cv::Mat& rgb, const radar::Box& car);
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

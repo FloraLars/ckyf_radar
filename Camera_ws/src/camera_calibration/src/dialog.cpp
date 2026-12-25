@@ -1,3 +1,4 @@
+#include <cassert>
 #include "camera_calibration/calibration.hpp"
 #include <QtWidgets>
 #include <fstream>
@@ -28,7 +29,11 @@ class View final : public QGraphicsView {
 bool open_dialog(QWidget* parent, const cv::Mat& rgb, const std::string& role,
                  const std::vector<double>& K, const std::vector<double>& distortion,
                  const std::string& points_path, const std::string& yaml_path) {
-  CV_Assert(!rgb.empty() && rgb.type()==CV_8UC3);
+  assert(!rgb.empty() && rgb.type()==CV_8UC3);
+  auto warn = [parent](const char* message) {
+    QMessageBox::warning(parent,"标定失败",message);
+    return false;
+  };
   std::ifstream file(points_path);
   std::vector<cv::Point3d> points;
   std::string line;
@@ -37,10 +42,10 @@ bool open_dialog(QWidget* parent, const cv::Mat& rgb, const std::string& role,
     row >> std::ws;
     if (row.eof()) continue;
     cv::Point3d p;
-    if (!(row>>p.x>>p.y>>p.z)) throw std::runtime_error("关键点文件格式错误");
+    if (!(row>>p.x>>p.y>>p.z)) return warn("关键点文件格式错误");
     points.push_back(p);
   }
-  if (points.size()<4) throw std::runtime_error("关键点文件缺失或少于四行");
+  if (points.size()<4) return warn("关键点文件缺失或少于四行");
   QDialog dialog(parent);
   dialog.setWindowTitle(QString::fromStdString(role)+" 外参标定");
   dialog.resize(1150,760);
@@ -130,12 +135,12 @@ bool open_dialog(QWidget* parent, const cv::Mat& rgb, const std::string& role,
   QObject::connect(&run,&QPushButton::clicked,[&] {
     std::vector<cv::Point3d> world;
     for (int id : selected) world.push_back(points[id]);
-    try {
-      result = solve(world,pixels,K,distortion);
-      refresh();
-    } catch (const std::exception& e) {
-      QMessageBox::warning(&dialog,"标定失败",e.what());
+    result = solve(world,pixels,K,distortion);
+    if (!result->error.empty()) {
+      QMessageBox::warning(&dialog,"标定失败",QString::fromStdString(result->error));
+      result.reset();
     }
+    refresh();
   });
   QObject::connect(&apply,&QPushButton::clicked,[&] {
     if (!result) return;
@@ -143,15 +148,12 @@ bool open_dialog(QWidget* parent, const cv::Mat& rgb, const std::string& role,
     pose << "R = " << result->pose.R << "\nt = " << result->pose.t;
     auto message = status.text()+"\n"+QString::fromStdString(pose.str())+
       "\n"+(sync.isChecked()?QString("将同时覆盖副相机外参，请确认相对位姿有效。\n"):QString())+
-      "备份并更新 cameras.yaml？";
+      "备份并更新相机配置文件？";
     if (QMessageBox::question(&dialog,"确认外参",message,QMessageBox::Yes|QMessageBox::No,
                               QMessageBox::No)!=QMessageBox::Yes) return;
-    try {
-      save(yaml_path,role,result->pose,sync.isChecked());
-      dialog.accept();
-    } catch (const std::exception& e) {
-      QMessageBox::warning(&dialog,"写入失败",e.what());
-    }
+    auto error = save(yaml_path,role,result->pose,sync.isChecked());
+    if (error.empty()) dialog.accept();
+    else QMessageBox::warning(&dialog,"写入失败",QString::fromStdString(error));
   });
   refresh();
   QTimer::singleShot(0,&dialog,reset_view);
