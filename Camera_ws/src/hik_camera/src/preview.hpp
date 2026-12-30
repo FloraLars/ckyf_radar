@@ -8,6 +8,10 @@
 class Preview : public QWidget {
  public:
   std::shared_ptr<const cv::Mat> current_image() const { return image_; }
+  void set_fusion(QString text) {
+    fusion_ = std::move(text);
+    update();
+  }
   void set_image(std::shared_ptr<const cv::Mat> image, std::vector<radar::Box> boxes = {},
                  std::vector<int> ids = {},
                  std::vector<std::optional<radar::Armor>> identities = {},
@@ -35,6 +39,10 @@ class Preview : public QWidget {
     QRect target(QPoint(), rgb.size().scaled(size(), Qt::KeepAspectRatio));
     target.moveCenter(rect().center());
     painter.drawImage(target, rgb);
+    if (!fusion_.isEmpty()) {
+      painter.setPen(Qt::cyan);
+      painter.drawText(target.adjusted(8,8,-8,-8), Qt::AlignLeft | Qt::AlignTop, fusion_);
+    }
     painter.translate(target.topLeft());
     const double sx = double(target.width()) / rgb.width();
     const double sy = double(target.height()) / rgb.height();
@@ -66,6 +74,7 @@ class Preview : public QWidget {
   }
 
  private:
+  QString fusion_;
   std::vector<radar::Box> boxes_;
   std::vector<int> ids_;
   std::vector<std::optional<cv::Point3d>> positions_;

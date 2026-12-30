@@ -61,9 +61,9 @@ int main(int argc, char** argv) {
                               config.max_buffer_age_ms/1000.);
   rclcpp::Subscription<lidar_fusion::Cloud>::SharedPtr clusters;
   rclcpp::Publisher<positions::Frame>::SharedPtr publisher;
-  if (project && (role!="main" || args.size()==6))
+  if (project)
     publisher = camera->create_publisher<positions::Frame>(positions::topic(role),1);
-  if (role == "main" && project && args.size()==6) {
+  if (role == "main" && project) {
     clusters = camera->create_subscription<lidar_fusion::Cloud>(
         "/livox/lidar_cluster",rclcpp::SensorDataQoS().keep_last(config.buffer_size),
         [&](lidar_fusion::Cloud::ConstSharedPtr cloud) {
@@ -93,12 +93,13 @@ int main(int argc, char** argv) {
       RCLCPP_WARN(camera->get_logger(), "Projection unavailable, check camera calibration");
       return;
     }
+    fusion.reset();
     projector = std::move(candidate);
   };
   reload_projection();
   std::unique_ptr<radar::Detector> detector;
   std::unique_ptr<radar::ArmorDetector> armor;
-  bool armor_enabled = args.size() == 6;
+  const bool armor_enabled = args.size() == 6;
   tracking::BotSort tracker;
   bool inspect_next = false;
   std::unique_ptr<QApplication> app;
@@ -124,6 +125,8 @@ int main(int argc, char** argv) {
         reload_projection();
       }
       tracker.reset();
+      fusion.reset();
+      preview->set_fusion({});
     });
     if (project) {
       preview->setWindowTitle(preview->windowTitle() + " | B: 推理对照");
@@ -141,8 +144,58 @@ int main(int argc, char** argv) {
   const bool metrics = camera->declare_parameter<bool>("timing",true);
   Clock::time_point next_log{};
   RCLCPP_INFO(camera->get_logger(), "%s %s", role.c_str(), debug.c_str());
+  unsigned processed=0, synced=0, matched=0;
+  auto publish_ready = [&] {
+    const double now = camera->now().seconds();
+    while (auto frame = fusion.takeReady(now,config.camera_wait_ms/1000.)) {
+      // The downstream receiver discards frames older than 300 ms after a stall.
+      if (now-frame->stamp > 0.300) continue;
+      const auto& observations = frame->observations;
+      lidar_fusion::Positions positions(frame->boxes);
+      lidar_fusion::Diagnostics diag;
+      auto mode = armor_enabled ? lidar_fusion::Mode::Armor : lidar_fusion::Mode::Track;
+      auto output = fusion.match(observations,frame->stamp,positions,blue,now,
+                                 mode,frame->report ? &diag : nullptr);
+      publisher->publish(output);
+      ++processed;
+      if (fusion.offset_ms()) ++synced;
+      if (!output.detections.empty()) ++matched;
+      if (preview) {
+        QString text = QString("Fusion #%1").arg(frame->seq);
+        for (const auto& car : observations) {
+          const auto& p = positions[car.box];
+          if (p) text += QString("  T%1 (%2, %3) m").arg(car.track).arg(p->x,0,'f',2).arg(p->y,0,'f',2);
+        }
+        preview->set_fusion(text);
+      }
+      if (frame->report) {
+        const auto dt = diag.nearest_ms ? cv::format("%.2f",*diag.nearest_ms) : "NA";
+        const char* vision = !frame->calibrated ? "no_calibration" : !frame->boxes ? "no_vehicle" :
+                             !frame->tracked ? "no_track" : observations.empty() ? "no_projection" : "ready";
+        RCLCPP_INFO(camera->get_logger(),
+            "fusion seq=%lu mode=%s vision=%s boxes=%zu tracked=%d rays=%zu lidar=%s points=%zu "
+            "lidar-image_ms=%s limit_ms=%.1f matched=%zu age_ms=%.1f "
+            "interval_frames=%u synced_frames=%u matched_frames=%u",
+            static_cast<unsigned long>(frame->seq),armor_enabled ? "armor" : "track",vision,
+            frame->boxes,frame->tracked,observations.size(),diag.status,diag.points,dt.c_str(),
+            config.max_time_diff_ms,output.detections.size(),(now-frame->stamp)*1000,
+            processed,synced,matched);
+        processed=synced=matched=0;
+        for (size_t i=0; i<observations.size(); ++i) {
+          const auto& car = observations[i];
+          const auto& row = diag.comparisons[i];
+          auto point = row.point ? cv::format("(%.3f,%.3f) distance_m=%.3f",
+                                               row.point->x,row.point->y,row.distance) : "NA distance_m=NA";
+          RCLCPP_INFO(camera->get_logger(),
+              "track=%d rm_frame camera=(%.3f,%.3f) lidar=%s reason=%s",
+              car.track,car.ray.x,car.ray.y,point.c_str(),row.reason);
+        }
+      }
+    }
+  };
   while (rclcpp::ok()) {
     executor.spin_some();
+    if (clusters) publish_ready();
     if (app) {
       app->processEvents();
       if (!preview->isVisible()) break;
@@ -156,7 +209,11 @@ int main(int argc, char** argv) {
     if ((!camera->streaming() && !camera->reconnect()) || !camera->read(frame)) {
       if (!camera->streaming()) {
         tracker.reset();
-        if (preview) preview->set_image(nullptr);
+        fusion.reset();
+        if (preview) {
+          preview->set_fusion({});
+          preview->set_image(nullptr);
+        }
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(camera->streaming() ? 1 : 30));
       continue;
@@ -200,17 +257,26 @@ int main(int argc, char** argv) {
       count = std::count_if(track_ids.begin(), track_ids.end(), [](int id) { return id >= 0; });
     std::vector<std::optional<cv::Point3d>> positions;
     std::vector<lidar_fusion::Observation> observations;
+    const bool report = clusters && Clock::now() >= next_log;
     if (projector) {
       auto start=Clock::now();
-      positions.resize(boxes.size());
+      if (!clusters) positions.resize(boxes.size());
       for (size_t i=0; i<boxes.size(); ++i) {
-        if (role=="main" && (!identities[i] || i>=track_ids.size() || track_ids[i]<0)) continue;
+        if (role=="main" && (i>=track_ids.size() || track_ids[i]<0)) continue;
+        if (role=="main" && armor_enabled && !identities[i]) {
+          if (report) RCLCPP_INFO(camera->get_logger(),"track=%d reason=no_armor",track_ids[i]);
+          continue;
+        }
         const auto& box = boxes[i];
         auto ray = projector->vehicle_position(
             {box.x1, box.y1, box.x2-box.x1, box.y2-box.y1});
-        if (!ray) continue;
+        if (!ray) {
+          if (report) RCLCPP_INFO(camera->get_logger(),"track=%d reason=projection_miss",track_ids[i]);
+          continue;
+        }
         if (role=="main") {
-          observations.push_back({i,track_ids[i],identities[i]->class_id,identities[i]->score,*ray});
+          observations.push_back({i,track_ids[i],armor_enabled ? identities[i]->class_id : -1,
+                                  armor_enabled ? identities[i]->score : box.score,*ray});
         } else {
           positions[i] = blue ? cv::Point3d(28-ray->x,15-ray->y,ray->z) : *ray;
         }
@@ -220,7 +286,9 @@ int main(int argc, char** argv) {
     if (publisher && role=="main") {
       auto start=Clock::now();
       executor.spin_some();  // Include clusters received during inference.
-      publisher->publish(fusion.match(observations,frame.stamp,positions,blue,camera->now().seconds()));
+      fusion.enqueue({frame.stamp,frame.seq,boxes.size(),count,bool(projector),report,
+                      std::move(observations)});
+      publish_ready();
       if (metrics) timing.record(Timing::Fusion,start);
     } else if (publisher) {
       auto msg = positions::make_frame(frame.stamp,blue);
@@ -235,12 +303,7 @@ int main(int argc, char** argv) {
     }
     if (metrics) timing.record(Timing::Total,begin);
     const auto now = Clock::now();
-    if (now >= next_log) {
-      if (metrics && clusters) {
-        auto dt = fusion.offset_ms();
-        if (dt) RCLCPP_INFO(camera->get_logger(),"lidar - image = %.2f ms",*dt);
-        else RCLCPP_WARN(camera->get_logger(),"No cluster frame within %.1f ms",config.max_time_diff_ms);
-      }
+    if (clusters ? report : now >= next_log) {
       if (project) {
         std::error_code ec;
         const auto stamp = std::filesystem::last_write_time(yaml,ec);
@@ -257,7 +320,8 @@ int main(int argc, char** argv) {
       for (size_t i = 0; i < positions.size(); ++i) {
         if (!positions[i]) continue;
         const auto& point = *positions[i];
-        const auto label = identities[i] ? identities[i]->label() : "unknown";
+        const auto label = identities[i] ? identities[i]->label() :
+                           role=="main" ? "track_"+std::to_string(track_ids[i]) : "unknown";
         RCLCPP_INFO(camera->get_logger(), "%s box=%zu %s field_m=(%.3f, %.3f, %.3f)",
                     role.c_str(), i, label.c_str(), point.x, point.y, point.z);
       }

@@ -50,6 +50,9 @@ PackageConfig PackageConfig::load(const std::string& path) {
   }
   if (auto sync = root["lidar_sync"]) {
     config.buffer_size = sync["buffer_size"].as<int>(0);
+    config.camera_wait_ms = sync["camera_wait_ms"].as<double>(200);
+    assert(config.camera_wait_ms>=0 && config.camera_wait_ms<300 &&
+           "Wait must fit within the position receiver freshness window");
     config.max_time_diff_ms = sync["max_time_diff_ms"].as<double>();
     config.max_buffer_age_ms = sync["max_buffer_age_ms"].as<double>();
     assert(config.buffer_size>=1 && config.buffer_size<=1000 &&

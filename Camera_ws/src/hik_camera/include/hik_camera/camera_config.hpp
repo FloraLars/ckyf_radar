@@ -21,7 +21,7 @@ struct CameraParams {
 struct PackageConfig {
   CameraParams camera;
   int buffer_size = 10;
-  double max_time_diff_ms = 80, max_buffer_age_ms = 500;
+  double camera_wait_ms = 200, max_time_diff_ms = 80, max_buffer_age_ms = 500;
   static PackageConfig load(const std::string& path);
 };
 
